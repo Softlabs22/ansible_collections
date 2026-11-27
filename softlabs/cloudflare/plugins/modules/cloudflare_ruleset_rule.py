@@ -60,7 +60,9 @@ options:
           - http_request_sanitize
           - http_request_sbfm
           - http_request_transform
+          - http_response_cache_settings
           - http_response_compression
+          - http_reponse_firewall_custom
           - http_response_firewall_managed
           - http_response_headers_transform
           - magic_transit
@@ -99,6 +101,9 @@ options:
           - skip
           - block
           - set_cache_settings
+          - set_cache_control
+          - set_cache_tags
+          - transform_response_html
           - log_custom_field
           - ddos_dynamic
           - force_connection_close
@@ -355,7 +360,9 @@ def run_module():
             'http_request_sanitize',
             'http_request_sbfm',
             'http_request_transform',
+            'http_response_cache_settings',
             'http_response_compression',
+            'http_response_firewall_custom'
             'http_response_firewall_managed',
             'http_response_headers_transform',
             'magic_transit',
@@ -385,6 +392,9 @@ def run_module():
             'log_custom_field',
             'ddos_dynamic',
             'force_connection_close',
+            'set_cache_control',
+            'set_cache_tags',
+            'transform_response_html'
         ]),
         action_parameters=dict(type='dict', required=False),
         enabled=dict(type='bool', required=False, default=True),
