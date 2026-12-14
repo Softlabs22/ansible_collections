@@ -121,8 +121,10 @@ EXAMPLES = r'''
 
 RETURN = r'''
 rules_list:
-  description: List items after the run (the requested items when the module changed or would change the list).
-  returned: success
+  description:
+    - List items after the run (the requested items when the module changed or would change the list).
+    - When a write fails, the items read back from Cloudflare after the failure.
+  returned: always
   type: list
   elements: dict
   sample:
@@ -131,6 +133,14 @@ rules_list:
       id: 06d263ad763242db8bafb8654cd2c453
       created_on: "2025-04-03T13:00:43Z"
       modified_on: "2025-04-03T13:00:43Z"
+list_state:
+  description:
+    - State of the list read back from Cloudflare after a failed write.
+    - V(requested) and V(unchanged) mean the items match the requested or the previous content,
+      V(other) that they match neither, and V(absent) that the list does not exist.
+  returned: when a write to Cloudflare failed
+  type: str
+  choices: [requested, unchanged, other, absent, unknown]
 '''
 
 
@@ -218,7 +228,8 @@ def run_module():
             try:
                 cf.rules.lists.delete(list_id, account_id=account_id)
             except Exception as e:
-                module.fail_json(msg=f"Unable to delete list: {str(e)}", **result)
+                fail_after_write(module, cf, account_id, 'delete', e, result,
+                                 before=items_state(get_field(existing_list, 'kind'), existing_items))
         module.exit_json(**result)
 
     # state == present
@@ -266,9 +277,41 @@ def run_module():
                 wait_for_operation(cf, account_id, get_field(operation, 'operation_id'), params['wait_timeout'])
     except Exception as e:
         action = 'create' if existing_list is None else 'update'
-        module.fail_json(msg=f"Unable to {action} list '{params['name']}': {str(e)}", **result)
+        fail_after_write(module, cf, account_id, action, e, result,
+                         before=before_state if existing_list is not None else None, after=after_state)
 
     module.exit_json(**result)
+
+
+def fail_after_write(module, cf_client, account_id, action, error, result, before=None, after=None):
+    """Fail with the list's real content after a write error, never the requested or previous content."""
+    name, kind = module.params['name'], module.params['kind']
+    msg = f"Unable to {action} list '{name}': {error}."
+    try:
+        current = find_list(cf_client, account_id, name)
+        current_items = get_list_items(cf_client, account_id, get_field(current, 'id')) if current is not None else []
+    except Exception as read_error:
+        result['rules_list'], result['list_state'] = [], 'unknown'
+        module.fail_json(msg=msg + f" Its current content could not be read back ({read_error}); check it in Cloudflare.", **result)
+
+    result['rules_list'] = current_items
+    if current is None:
+        result['list_state'] = 'absent'
+        msg += " The list does not exist now."
+    else:
+        state = items_state(get_field(current, 'kind') or kind, current_items)
+        if after is not None and state == after:
+            result['list_state'] = 'requested'
+            msg += f" The list now holds the requested {len(current_items)} item(s); only part of the change may have failed."
+        elif before is not None and state == before:
+            result['list_state'] = 'unchanged'
+            msg += f" The list still holds its previous {len(current_items)} item(s)."
+        else:
+            result['list_state'] = 'other'
+            previous = "" if before is None else " nor its previous content"
+            msg += (f" The list now holds {len(current_items)} item(s), which is not the requested content{previous};"
+                    f" they are returned in rules_list.")
+    module.fail_json(msg=msg, **result)
 
 
 def main():

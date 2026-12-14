@@ -116,12 +116,22 @@ EXAMPLES = r'''
 
 RETURN = r'''
 item:
-  description: The item after the run, without its id and timestamps; empty when the item is absent.
-  returned: success
+  description:
+    - The item after the run, without its id and timestamps; empty when the item is absent.
+    - When a write fails, the item as read back from Cloudflare after the failure.
+  returned: always
   type: dict
   sample:
     ip: 8.8.8.8
     comment: Google DNS
+item_state:
+  description:
+    - State of the item read back from Cloudflare after a failed write.
+    - A failed replace whose delete went through re-creates the original item, so V(absent) means
+      that the original item could not be restored.
+  returned: when a write to Cloudflare failed
+  type: str
+  choices: [present, absent, unknown]
 '''
 
 
@@ -232,6 +242,7 @@ def run_module():
         module.exit_json(**result)
 
     action = 'create' if create else ('replace' if replace else 'delete')
+    deleted = False
     try:
         if existing is not None:
             # absent, or replace: Cloudflare has no in-place item update.
@@ -241,14 +252,60 @@ def run_module():
                 extra_body={"items": [{"id": get_field(existing, 'id')}]},
             )
             wait_for_operation(cf, account_id, get_field(operation, 'operation_id'), params['wait_timeout'])
+            deleted = True
         if create or replace:
             operation = cf.rules.lists.items.create(list_id=list_id, account_id=account_id, body=[after])
             wait_for_operation(cf, account_id, get_field(operation, 'operation_id'), params['wait_timeout'])
     except Exception as e:
-        module.fail_json(msg=f"Unable to {action} item: {str(e)}", **result)
+        fail_after_write(module, cf, account_id, list_id, kind, wanted, existing, action, deleted, e, result)
 
     result['item'] = after
     module.exit_json(**result)
+
+
+def find_item(cf_client, account_id, list_id, kind, identity):
+    """Read the list back and return (item or None, read error or None)."""
+    try:
+        items = get_list_items(cf_client, account_id, list_id)
+    except Exception as e:
+        return None, e
+    return next((i for i in items if item_identity(kind, i) == identity), None), None
+
+
+def fail_after_write(module, cf_client, account_id, list_id, kind, identity, original, action, deleted, error, result):
+    """Fail with the item's real state after a write error, never the state from before the run.
+
+    A failed replace may leave the original item deleted and the new one not created. If the
+    read-back confirms the item is absent, the original item is re-created, so a value in an
+    allow/block list is not silently dropped.
+    """
+    list_name = module.params['list_name']
+    msg = f"Unable to {action} item: {error}."
+    if action == 'replace':
+        msg += (" The original item had already been deleted when the re-create failed."
+                if deleted else " The delete of the original item did not complete.")
+
+    current, read_error = find_item(cf_client, account_id, list_id, kind, identity)
+    if read_error is None and action == 'replace' and current is None:
+        try:
+            operation = cf_client.rules.lists.items.create(
+                list_id=list_id, account_id=account_id, body=[strip_item_metadata(original)])
+            wait_for_operation(cf_client, account_id, get_field(operation, 'operation_id'), module.params['wait_timeout'])
+            msg += " The original item was re-created."
+        except Exception as restore_error:
+            msg += f" Re-creating the original item also failed: {restore_error}."
+        current, read_error = find_item(cf_client, account_id, list_id, kind, identity)
+
+    if read_error is not None:
+        result['item'], result['item_state'] = {}, 'unknown'
+        msg += f" The item's current state could not be read back ({read_error}); check list '{list_name}' in Cloudflare."
+    elif current is None:
+        result['item'], result['item_state'] = {}, 'absent'
+        msg += f" The item is now ABSENT from list '{list_name}'."
+    else:
+        result['item'], result['item_state'] = strip_item_metadata(current), 'present'
+        msg += f" The item is now present in list '{list_name}' as {json.dumps(result['item'], sort_keys=True)}."
+    module.fail_json(msg=msg, **result)
 
 
 def main():
