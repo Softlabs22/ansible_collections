@@ -10,7 +10,7 @@ In-house Ansible Galaxy collections. Consumers install via `ansible-galaxy colle
 
 | Path | Namespace.name | Version (`galaxy.yml`) |
 |------|----------------|------------------------|
-| `softlabs/cloudflare/` | `softlabs.cloudflare` | **1.8.5** |
+| `softlabs/cloudflare/` | `softlabs.cloudflare` | **1.8.10** |
 
 ## Layout
 
