@@ -2,9 +2,10 @@
 import traceback
 from ansible.module_utils.basic import missing_required_lib
 from ansible.module_utils.basic import AnsibleModule
+from ..module_utils.zone_lookup import resolve_zone_id
 
 try:
-    from cloudflare import Cloudflare
+    from cloudflare import Cloudflare, NotFoundError
 except ImportError:
     Cloudflare = None
     HAS_CLOUDFLARE = False
@@ -77,6 +78,13 @@ options:
         description: Zone domain name. Specify when creating zone-scoped rules. Mutually exclusive with O(account_id).
         required: false
         type: str
+    zone_account_id:
+        description:
+          - Cloudflare account ID used to look up O(zone_name).
+          - Set this when the same zone name can exist in multiple accounts.
+        required: false
+        type: str
+        version_added: "1.8.11"
     account_id:
         description: Cloudflare account. Specify when creating account-scoped rules. Mutually exclusive with O(zone_name).
         required: false
@@ -225,6 +233,10 @@ EXAMPLES = r'''
 '''
 
 RETURN = r'''
+zone_id:
+  description: ID of the resolved Cloudflare zone.
+  type: str
+  returned: when a zone has been resolved
 rule:
   description: Rule contents object
   returned: success
@@ -372,6 +384,7 @@ def run_module():
         ]),
         account_id=dict(type='str', required=False),
         zone_name=dict(type='str', required=False),
+        zone_account_id=dict(type='str', required=False),
         description=dict(type='str', required=False),
         action=dict(type='str', required=False, choices=[
             'challenge',
@@ -413,7 +426,8 @@ def run_module():
 
     module = AnsibleModule(
         argument_spec=module_args,
-        supports_check_mode=True
+        supports_check_mode=True,
+        required_by={'zone_account_id': 'zone_name'},
     )
 
     if not HAS_CLOUDFLARE:
@@ -435,17 +449,9 @@ def run_module():
     zone_id = None
     ruleset = None
     try:
-        if module.params.get('zone_name', None) is not None:
-            zones = cf.zones.list(name=module.params['zone_name'])
-            zone = None
-            for zone in zones:
-                if zone.name == module.params['zone_name']:
-                    zone = zone
-                    break
-            if zone is None:
-                module.fail_json(msg=f"Zone '{module.params['zone_name']}' does not exist", **result)
-            else:
-                zone_id = zone.id
+        if module.params['zone_name'] is not None:
+            zone_id = resolve_zone_id(cf, module.params['zone_name'], module.params['zone_account_id'])
+            result['zone_id'] = zone_id
 
         # Look up ruleset by phase entrypoint or by name
         if module.params['ruleset_name'] == 'entrypoint':
@@ -456,8 +462,9 @@ def run_module():
                     account_id=module.params.get('account_id', None),
                     zone_id=zone_id
                 )
-            except Exception as e:
-                # Entrypoint may not exist yet, which is fine - it will be created when we add a rule
+            except NotFoundError:
+                # Only a missing entrypoint can be initialized with a new rule.
+                # Other read failures must never turn into a phase replacement.
                 pass
         else:
             rulesets = cf.rulesets.list(account_id=module.params.get('account_id', None), zone_id=zone_id)
@@ -549,11 +556,13 @@ def run_module():
                 except Exception as e:
                     module.fail_json(msg=f"Could not update rule: {str(e)}", **result)
         if changed_ruleset is not None:
-            for rule in changed_ruleset.rules:
+            result['changed'] = True
+            for rule in changed_ruleset.rules or []:
                 if rule.ref == module.params['ref']:
                     result['rule'] = rule.to_dict()
                     break
-            result['changed'] = True
+            else:
+                module.fail_json(msg=f"Cloudflare did not return rule ref '{module.params['ref']}' after writing it", **result)
 
     elif module.params['state'] == 'absent':
         if ruleset is not None and len(result['rule'].keys()) > 0:  # Don't care if no such ruleset

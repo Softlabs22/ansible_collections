@@ -19,6 +19,16 @@ Requires cloudflare-python and jsonpickle: `pip install cloudflare jsonpickle`
 * cloudflare_rules_list_item
 * cloudflare_managed_transforms
 
+## Selecting a zone in a specific account
+
+Pass `zone_account_id` alongside `zone_name` to `cloudflare_zone_setting`,
+`cloudflare_managed_transforms`, `cloudflare_ruleset`, or
+`cloudflare_ruleset_rule`. These modules require exactly one matching zone
+in the specified account and return its `zone_id`, including in check mode.
+Pending zones are eligible. Without `zone_account_id`, the exact name must be
+unique across all visible accounts. Use `account_id` on its own for account-scoped
+rulesets and rules.
+
 ## cloudflare_ruleset_rule
 
 Manages individual rules within Cloudflare rulesets. Supports both custom rulesets and phase entrypoints for managed WAF rules.
@@ -31,6 +41,7 @@ Manages individual rules within Cloudflare rulesets. Supports both custom rulese
 | ruleset_name | yes | Name of the ruleset, or `"entrypoint"` for phase entrypoints |
 | phase | when using entrypoint | Phase for entrypoint rulesets (e.g., `http_request_firewall_managed`) |
 | zone_name | yes* | Zone domain name (*mutually exclusive with account_id) |
+| zone_account_id | no | Account ID used to resolve zone_name |
 | account_id | yes* | Account ID (*mutually exclusive with zone_name) |
 | action | no | Action to perform (execute, skip, challenge, etc.) |
 | action_parameters | no | Parameters for the action |
