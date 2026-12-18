@@ -4,13 +4,12 @@ import traceback
 
 from ansible.module_utils.basic import missing_required_lib
 from ansible.module_utils.basic import AnsibleModule
+from ..module_utils.zone_lookup import resolve_zone_id
 
 try:
     from cloudflare import Cloudflare
-    from cloudflare.types.managed_transforms import ManagedTransformListResponse
 except ImportError:
     Cloudflare = None
-    ManagedTransformListResponse = None
     HAS_CLOUDFLARE = False
     CLOUDFLARE_IMPORT_ERROR = traceback.format_exc()
 else:
@@ -35,9 +34,16 @@ requirements:
 
 options:
     zone_name:
-        description: Zone domain name. Specify when creating zone-scoped rulesets. Mutually exclusive with O(account_id).
+        description: Root domain name of the zone to configure.
         required: true
         type: str
+    zone_account_id:
+        description:
+          - Cloudflare account ID used to look up O(zone_name).
+          - Set this when the same zone name can exist in multiple accounts.
+        required: false
+        type: str
+        version_added: "1.8.11"
     enabled_request_headers:
         description: |
           List of request headers rules to enable. Possible values are:
@@ -77,6 +83,10 @@ EXAMPLES = r'''
 '''
 
 RETURN = r'''
+zone_id:
+  description: ID of the resolved Cloudflare zone.
+  type: str
+  returned: when a zone has been resolved
 managed_transforms:
   description: Current state of managed transforms for a zone
   type: dict
@@ -123,6 +133,7 @@ managed_transforms:
 def run_module():
     module_args = dict(
         zone_name=dict(type='str', required=True),
+        zone_account_id=dict(type='str', required=False),
         enabled_request_headers=dict(type='list', required=False, default=[]),
         enabled_response_headers=dict(type='list', required=False, default=[]),
     )
@@ -145,20 +156,9 @@ def run_module():
 
     cf = Cloudflare()
 
-    zone_id = None
-    managed_transforms = ManagedTransformListResponse(
-        managed_request_headers=[],
-        managed_response_headers=[]
-    )
     try:
-        zones = cf.zones.list(name=module.params['zone_name'])
-        for z in zones:
-            if z.name == module.params['zone_name']:
-                zone_id = z.id
-                break
-        if zone_id is None:
-            module.fail_json(msg=f"Zone '{module.params['zone_name']}' does not exist", **result)
-
+        zone_id = resolve_zone_id(cf, module.params['zone_name'], module.params['zone_account_id'])
+        result['zone_id'] = zone_id
         managed_transforms = cf.managed_transforms.list(zone_id=zone_id)
 
     except Exception as e:

@@ -3,6 +3,7 @@
 import traceback
 from ansible.module_utils.basic import missing_required_lib
 from ansible.module_utils.basic import AnsibleModule
+from ..module_utils.zone_lookup import resolve_zone_id
 
 try:
     from cloudflare import Cloudflare
@@ -42,6 +43,13 @@ options:
         description: Zone domain name. Specify when creating zone-scoped rulesets. Mutually exclusive with O(account_id).
         required: false
         type: str
+    zone_account_id:
+        description:
+          - Cloudflare account ID used to look up O(zone_name).
+          - Set this when the same zone name can exist in multiple accounts.
+        required: false
+        type: str
+        version_added: "1.8.11"
     account_id:
         description: Cloudflare account. Specify when creating account-scoped rulesets. Mutually exclusive with O(zone_name).
         required: false
@@ -112,6 +120,10 @@ EXAMPLES = r'''
 '''
 
 RETURN = r'''
+zone_id:
+  description: ID of the resolved Cloudflare zone.
+  type: str
+  returned: when a zone has been resolved
 ruleset:
   description: Rule set object
   returned: success
@@ -160,6 +172,7 @@ def run_module():
         name=dict(type='str', required=True),
         account_id=dict(type='str', required=False),
         zone_name=dict(type='str', required=False),
+        zone_account_id=dict(type='str', required=False),
         description=dict(type='str', required=False),
         phase=dict(type='str', required=False, choices=[
             'ddos_l4',
@@ -197,7 +210,8 @@ def run_module():
 
     module = AnsibleModule(
         argument_spec=module_args,
-        supports_check_mode=True
+        supports_check_mode=True,
+        required_by={'zone_account_id': 'zone_name'},
     )
 
     if not HAS_CLOUDFLARE:
@@ -218,17 +232,9 @@ def run_module():
 
     zone_id = None
     try:
-        if module.params.get('zone_name', None) is not None:
-            zones = cf.zones.list(name=module.params['zone_name'])
-            zone = None
-            for zone in zones:
-                if zone.name == module.params['zone_name']:
-                    zone = zone
-                    break
-            if zone is None:
-                module.fail_json(msg=f"Zone '{module.params['zone_name']}' does not exist", **result)
-            else:
-                zone_id = zone.id
+        if module.params['zone_name'] is not None:
+            zone_id = resolve_zone_id(cf, module.params['zone_name'], module.params['zone_account_id'])
+            result['zone_id'] = zone_id
 
         rulesets = cf.rulesets.list(account_id=module.params.get('account_id', None), zone_id=zone_id)
         for ruleset in rulesets:

@@ -6,6 +6,7 @@ import traceback
 from typing import Dict
 from ansible.module_utils.basic import missing_required_lib
 from ansible.module_utils.basic import AnsibleModule
+from ..module_utils.zone_lookup import resolve_zone_id
 
 try:
     from cloudflare import Cloudflare
@@ -37,6 +38,13 @@ options:
         description: Root domain name of the zone to be configured
         required: true
         type: str
+    zone_account_id:
+        description:
+          - Cloudflare account ID used to look up O(zone_name).
+          - Set this when the same zone name can exist in multiple accounts.
+        required: false
+        type: str
+        version_added: "1.8.11"
     setting_id:
         description: Setting name
         required: true
@@ -117,6 +125,10 @@ EXAMPLES = r'''
 '''
 
 RETURN = r'''
+zone_id:
+  description: ID of the resolved Cloudflare zone.
+  type: str
+  returned: when a zone has been resolved
 setting:
   description: Setting object
   returned: success
@@ -167,6 +179,7 @@ def build_new_value(old_value: Dict | str, new_value: Dict | str) -> Dict | str:
 def run_module():
     module_args = dict(
         zone_name=dict(type='str', required=True),
+        zone_account_id=dict(type='str', required=False),
         setting_id=dict(type='str', required=True, choices=[
             'advanced_ddos',
             'aegis',
@@ -244,16 +257,10 @@ def run_module():
 
     cf = Cloudflare()
 
-    zone = None
     try:
-        zones = cf.zones.list(name=module.params['zone_name'])
-        for zone in zones:
-            if zone.name == module.params['zone_name']:
-                zone = zone
-                break
-        if zone is None:
-            module.fail_json(msg=f"Zone '{module.params['zone_name']}' does not exist", **result)
-        setting = cf.zones.settings.get(setting_id=module.params['setting_id'], zone_id=zone.id)
+        zone_id = resolve_zone_id(cf, module.params['zone_name'], module.params['zone_account_id'])
+        result['zone_id'] = zone_id
+        setting = cf.zones.settings.get(setting_id=module.params['setting_id'], zone_id=zone_id)
         if not isinstance(setting.value, str):
             result['setting']['current_value'] = setting.value.to_dict()
         else:
@@ -276,7 +283,7 @@ def run_module():
         try:
             # noinspection PyArgumentList
             response = cf.zones.settings.edit(
-                zone_id=zone.id,
+                zone_id=zone_id,
                 setting_id=module.params['setting_id'],
                 value=module.params['value']
             )
